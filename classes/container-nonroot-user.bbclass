@@ -121,7 +121,8 @@ fakeroot fix_oci_home_perms() {
 import sys, tarfile, time
 
 layer_tar = sys.argv[1]
-mtime = int(time.time())
+# The image's timestamp, as for the other layers, so rebuilds give the same layer
+mtime = int("${REPRODUCIBLE_TIMESTAMP_ROOTFS}" or time.time())
 
 uid = ${NONROOT_UID}
 gid = ${NONROOT_GID}
@@ -157,6 +158,10 @@ with tarfile.open(layer_tar, "w") as tar:
         tar.addfile(info)
 PYEOF
 
+    # umoci dates the new history entry with SOURCE_DATE_EPOCH
+    if [ -n "${REPRODUCIBLE_TIMESTAMP_ROOTFS}" ]; then
+        export SOURCE_DATE_EPOCH="${REPRODUCIBLE_TIMESTAMP_ROOTFS}"
+    fi
     umoci raw add-layer --image "$image_name:${OCI_IMAGE_TAG}" "$layer_tar"
     rm -f "$layer_tar"
 
