@@ -547,6 +547,12 @@ python oci_deploy_bundle() {
 IMAGE_CMD:oci() {
     umoci_options=""
 
+    # umoci dates the image config and its history with SOURCE_DATE_EPOCH: use
+    # the image's own timestamp, as for the rootfs mtimes
+    if [ -n "${REPRODUCIBLE_TIMESTAMP_ROOTFS}" ]; then
+        export SOURCE_DATE_EPOCH="${REPRODUCIBLE_TIMESTAMP_ROOTFS}"
+    fi
+
     bbdebug 1 "UMOCI image settings:"
     bbdebug 1 "  author: ${OCI_IMAGE_AUTHOR}"
     bbdebug 1 "  author email: ${OCI_IMAGE_AUTHOR_EMAIL}"
@@ -585,7 +591,7 @@ IMAGE_CMD:oci() {
         if [ -n "${OCI_IMAGE_BUILD_DATE}" ] && [ "${OCI_IMAGE_BUILD_DATE}" != "none" ]; then
             OCI_AUTO_LABELS="$OCI_AUTO_LABELS org.opencontainers.image.created=${OCI_IMAGE_BUILD_DATE}"
         elif [ "${OCI_IMAGE_BUILD_DATE}" != "none" ]; then
-            _date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            _date=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
             OCI_AUTO_LABELS="$OCI_AUTO_LABELS org.opencontainers.image.created=$_date"
         fi
 

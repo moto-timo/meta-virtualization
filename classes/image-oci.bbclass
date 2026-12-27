@@ -184,7 +184,8 @@ OCI_IMAGE_ENV_VARS ?= ""
 #   - Set to "none" to disable
 #
 # OCI_IMAGE_BUILD_DATE: ISO 8601 timestamp.
-#   - Auto-generated at build time
+#   - If empty: the image's REPRODUCIBLE_TIMESTAMP_ROOTFS, which also dates
+#     the image config, so the same sources give the same image
 #
 # These become standard OCI labels:
 #   org.opencontainers.image.revision = OCI_IMAGE_REVISION
