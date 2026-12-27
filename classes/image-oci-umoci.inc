@@ -435,6 +435,25 @@ PYEOF
     bbnote "OCI fix: Layer whiteout fix complete"
 }
 
+# Make a layer independent of when and where it was built, just before `umoci
+# repack`:
+# - checkpoint SQLite databases left in WAL mode (rpm, libdnf5): closing the
+#   last connection merges the -wal file and removes it and the -shm file,
+#   whose salts are random;
+# - drop the libdnf5 metadata cache, which points at the build's repository;
+# - set the mtimes of everything changed since the marker, including parent
+#   directories that got new entries, to REPRODUCIBLE_TIMESTAMP_ROOTFS.
+oci_finalize_layer() {
+    local rootfs="$1"
+    local marker="$2"
+    find "$rootfs" \( -name '*.sqlite-wal' -o -name '*.sqlite-shm' \) | sed 's/-\(wal\|shm\)$//' | sort -u | \
+        while read -r db; do
+            [ -f "$db" ] && python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute("SELECT count(*) FROM sqlite_master").fetchall(); c.close()' "$db"
+        done
+    rm -rf "$rootfs${localstatedir}/cache/libdnf5"
+    find "$rootfs" -newer "$marker" -exec touch -h -d "@${REPRODUCIBLE_TIMESTAMP_ROOTFS}" {} +
+}
+
 # Restore setuid/setgid bits on the bundle rootfs just before `umoci repack`.
 #
 # umoci is a Go binary; its file operations go straight to syscalls, so pseudo's
@@ -552,6 +571,7 @@ IMAGE_CMD:oci() {
     if [ -n "${REPRODUCIBLE_TIMESTAMP_ROOTFS}" ]; then
         export SOURCE_DATE_EPOCH="${REPRODUCIBLE_TIMESTAMP_ROOTFS}"
     fi
+    oci_layer_marker="${WORKDIR}/oci-layer-marker-$$"
 
     bbdebug 1 "UMOCI image settings:"
     bbdebug 1 "  author: ${OCI_IMAGE_AUTHOR}"
@@ -701,6 +721,7 @@ IMAGE_CMD:oci() {
             oci_layer_name=$(echo "$oci_layer_def" | cut -d: -f1)
             oci_layer_type=$(echo "$oci_layer_def" | cut -d: -f2)
             oci_layer_content=$(echo "$oci_layer_def" | cut -d: -f3- | tr '+' ' ')
+            touch "$oci_layer_marker"
 
             bbnote "OCI: Processing layer $oci_layer_num/$oci_total_layers: $oci_layer_name ($oci_layer_type)"
 
@@ -795,6 +816,7 @@ IMAGE_CMD:oci() {
 
             # Repack to create layer
             bbnote "OCI: Repacking layer $oci_layer_name"
+            oci_finalize_layer "$image_bundle_name/rootfs" "$oci_layer_marker"
             oci_restore_setuid_before_repack "$image_bundle_name/rootfs"
             umoci repack --image "$image_name:$repack_tag" "$image_bundle_name"
 
@@ -814,6 +836,7 @@ IMAGE_CMD:oci() {
         # Use rsync for robust merging when base image exists (handles symlink vs dir conflicts)
         # For no-base builds, cp is sufficient and faster
         # Note: When source has symlinks replacing dest directories, we first remove conflicting dirs
+        touch "$oci_layer_marker"
         if [ -n "${_OCI_BASE_RECIPE}" ] || [ -n "${_OCI_BASE_PATH}" ]; then
             # Handle Yocto's merged-usr symlinks (/bin -> /usr/bin) and /var symlinks
             # replacing Alpine's or other base image directories
@@ -832,6 +855,7 @@ IMAGE_CMD:oci() {
             cp -r -a --no-preserve=ownership ${IMAGE_ROOTFS}/* $image_bundle_name/rootfs
         fi
 
+        oci_finalize_layer "$image_bundle_name/rootfs" "$oci_layer_marker"
         oci_restore_setuid_before_repack "$image_bundle_name/rootfs"
         bbdebug 1 "OCI: umoci repack --image $image_name:$repack_tag $image_bundle_name"
         umoci repack --image $image_name:$repack_tag $image_bundle_name
