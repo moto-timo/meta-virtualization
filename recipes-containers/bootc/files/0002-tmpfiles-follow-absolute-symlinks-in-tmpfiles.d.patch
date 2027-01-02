@@ -1,0 +1,67 @@
+Subject: [PATCH] tmpfiles: follow absolute symlinks in tmpfiles.d
+
+"bootc container lint" fails if a file in /etc/tmpfiles.d is masked with a
+symlink to /dev/null, as described in tmpfiles.d(5):
+
+  Linting: Unexpected runtime error running lint var-tmpfiles: I/O error:
+  a path led outside of the filesystem
+
+Use RootDir, which resolves symlinks relative to the root.
+
+Upstream-Status: Pending
+Signed-off-by: Tim Orling <tim.orling@konsulko.com>
+---
+diff --git a/crates/tmpfiles/src/lib.rs b/crates/tmpfiles/src/lib.rs
+index eaa9f16..7e0ac66 100644
+--- a/crates/tmpfiles/src/lib.rs
++++ b/crates/tmpfiles/src/lib.rs
+@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
+ use camino::Utf8PathBuf;
+ use cap_std::fs::MetadataExt;
+ use cap_std::fs::{Dir, Permissions, PermissionsExt};
++use cap_std_ext::RootDir;
+ use cap_std_ext::cap_std;
+ use cap_std_ext::dirext::CapStdExtDirExt;
+ use rustix::fs::Mode;
+@@ -502,6 +503,9 @@ fn read_tmpfiles_from_dir(
+     let Some(tmpfiles_dir) = rootfs.open_dir_optional(dir_path)? else {
+         return Ok(Default::default());
+     };
++    // Absolute symlinks are relative to the root. In particular, a symlink to
++    // /dev/null masks a file.
++    let root = RootDir::new(rootfs, ".")?;
+     let mut result = BTreeMap::new();
+     for entry in tmpfiles_dir.entries()? {
+         let entry = entry?;
+@@ -519,8 +523,10 @@ fn read_tmpfiles_from_dir(
+                 generation.increment();
+             }
+         }
+-        let r = BufReader::new(entry.open()?);
+-        for line in r.lines() {
++        let Some(f) = root.open_optional(Path::new(dir_path).join(&name))? else {
++            continue;
++        };
++        for line in BufReader::new(f).lines() {
+             let line = line?;
+             if line.is_empty() || line.starts_with("#") {
+                 continue;
+@@ -589,6 +595,18 @@ mod tests {
+     use cap_std::fs::DirBuilder;
+     use cap_std_ext::cap_std::fs::DirBuilderExt as _;
+ 
++    #[test]
++    fn test_read_tmpfiles_absolute_symlink() -> anyhow::Result<()> {
++        let root = newroot()?;
++        root.create_dir_all("etc/tmpfiles.d")?;
++        root.create_dir_all("var/lib")?;
++        root.write("etc/real", "d /var/lib/foo 0755 root root -\n")?;
++        root.symlink_contents("/etc/real", "etc/tmpfiles.d/foo.conf")?;
++        root.symlink_contents("/dev/null", "etc/tmpfiles.d/masked.conf")?;
++        assert_eq!(read_tmpfiles(&root)?.0.len(), 1);
++        Ok(())
++    }
++
+     #[test]
+     fn test_tmpfiles_entry_get_path() {
+         let cases = [

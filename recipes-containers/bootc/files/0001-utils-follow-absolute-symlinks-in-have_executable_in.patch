@@ -1,0 +1,102 @@
+Subject: [PATCH] utils: follow absolute symlinks in have_executable_in_root
+
+"bootc container lint" fails if a program is an absolute symlink, such as
+/usr/bin/setpriv -> /usr/bin/setpriv.util-linux. update-alternatives in
+OpenEmbedded creates such links:
+
+  Linting: Unexpected runtime error running lint runtime-deps: checking
+  whether usr/bin/setpriv exists: a path led outside of the filesystem
+
+Use RootDir, which resolves symlinks relative to the root.
+
+Upstream-Status: Pending
+Signed-off-by: Tim Orling <tim.orling@konsulko.com>
+---
+diff --git a/crates/lib/src/utils.rs b/crates/lib/src/utils.rs
+index 7941606..9076470 100644
+--- a/crates/lib/src/utils.rs
++++ b/crates/lib/src/utils.rs
+@@ -8,6 +8,7 @@ use std::time::Duration;
+ use anyhow::{Context, Result};
+ use bootc_utils::CommandRunExt;
+ use camino::Utf8Path;
++use cap_std_ext::RootDir;
+ use cap_std_ext::cap_std::fs::Dir;
+ use cap_std_ext::dirext::CapStdExtDirExt;
+ use cap_std_ext::prelude::CapStdExtCommandExt;
+@@ -91,11 +92,14 @@ fn executable_candidates(name: &str) -> Vec<PathBuf> {
+ /// Like [`have_executable`], but checks inside a filesystem root (e.g. a
+ /// container image) rather than the host's `$PATH`.
+ pub fn have_executable_in_root(root: &Dir, name: &str) -> Result<bool> {
++    // Absolute symlinks are relative to the root
++    let root = RootDir::new(root, ".").context("Opening RootDir")?;
+     for candidate in executable_candidates(name) {
+         let candidate = candidate.strip_prefix("/").unwrap_or(&candidate);
+         if root
+-            .try_exists(candidate)
++            .open_optional(candidate)
+             .with_context(|| format!("checking whether {} exists", candidate.display()))?
++            .is_some()
+         {
+             return Ok(true);
+         }
+@@ -443,10 +447,11 @@ mod tests {
+         // candidate is independent of the process PATH.
+         const PROBE: &str = "/usr/local/bin/probe";
+         let cases = [
+-            ("present", Some(true)),
+-            ("absent", Some(false)),
+-            ("escapes", None),
+-            ("contained-symlink", Some(true)),
++            ("present", true),
++            ("absent", false),
++            ("escapes", false),
++            ("absolute-symlink", true),
++            ("contained-symlink", true),
+         ];
+         for (label, expected) in cases {
+             let root = cap_std_ext::cap_tempfile::tempdir(cap_std::ambient_authority())?;
+@@ -460,6 +465,11 @@ mod tests {
+                     root.create_dir("usr")?;
+                     root.symlink_contents("../../var/usrlocal", "usr/local")?;
+                 }
++                "absolute-symlink" => {
++                    root.create_dir_all("usr/local/bin")?;
++                    root.write("usr/local/bin/probe.real", "")?;
++                    root.symlink_contents("/usr/local/bin/probe.real", "usr/local/bin/probe")?;
++                }
+                 "contained-symlink" => {
+                     root.create_dir_all("var/usrlocal/bin")?;
+                     root.write("var/usrlocal/bin/probe", "")?;
+@@ -468,30 +478,7 @@ mod tests {
+                 }
+                 _ => unreachable!("{label}"),
+             }
+-            let found = have_executable_in_root(&root, PROBE);
+-            match expected {
+-                Some(expected) => assert_eq!(found?, expected, "{label}"),
+-                None => {
+-                    let err = found.expect_err(label);
+-                    assert!(
+-                        err.chain()
+-                            .any(|source| source.to_string().contains("usr/local/bin/probe")),
+-                        "{label}: {err:?}"
+-                    );
+-                    assert!(
+-                        err.chain().any(|source| {
+-                            source
+-                                .downcast_ref::<std::io::Error>()
+-                                .is_some_and(|io_err| {
+-                                    io_err
+-                                        .to_string()
+-                                        .contains("a path led outside of the filesystem")
+-                                })
+-                        }),
+-                        "{label}: {err:?}"
+-                    );
+-                }
+-            }
++            assert_eq!(have_executable_in_root(&root, PROBE)?, expected, "{label}");
+         }
+         Ok(())
+     }

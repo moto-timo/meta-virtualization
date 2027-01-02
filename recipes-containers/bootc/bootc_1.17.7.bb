@@ -17,6 +17,8 @@ LIC_FILES_CHKSUM = " \
 SRC_URI = " \
     git://github.com/bootc-dev/bootc.git;protocol=https;branch=main;name=bootc;tag=v${PV} \
     git://github.com/bootc-dev/bcvk;protocol=https;branch=main;name=bcvk-qemu;destsuffix=bcvk \
+    file://0001-utils-follow-absolute-symlinks-in-have_executable_in.patch \
+    file://0002-tmpfiles-follow-absolute-symlinks-in-tmpfiles.d.patch \
 "
 SRCREV_bootc = "27de8cf007d639078b806018288026ddb8175476"
 SRCREV_bcvk-qemu = "2a0176b11751b385806fd3cd184e39aec5a955e9"
@@ -65,6 +67,11 @@ do_install() {
     rm ${D}${systemd_system_unitdir}/bootc-publish-rhsm-facts.service \
         ${D}${systemd_system_unitdir}/bootc-destructive-cleanup.service
 
+    # If the root setup fails, the boot must not continue. The dracut module adds
+    # the same link. The unit only runs in an initramfs.
+    install -d ${D}${systemd_system_unitdir}/initrd-root-fs.target.requires
+    ln -s ../bootc-root-setup.service ${D}${systemd_system_unitdir}/initrd-root-fs.target.requires/
+
     install -D -m 0755 ${S}/crates/initramfs/dracut/module-setup.sh \
         ${D}${nonarch_libdir}/dracut/modules.d/51bootc/module-setup.sh
 }
@@ -73,9 +80,14 @@ do_install() {
 SYSTEMD_SERVICE:${PN} = "bootc-fetch-apply-updates.timer"
 SYSTEMD_AUTO_ENABLE = "disable"
 
-PACKAGE_BEFORE_PN = "${PN}-dracut system-reinstall-bootc"
+PACKAGE_BEFORE_PN = "${PN}-dracut ${PN}-initramfs system-reinstall-bootc"
 
 FILES:${PN}-dracut = "${nonarch_libdir}/dracut"
+FILES:${PN}-initramfs = "\
+    ${nonarch_libdir}/bootc/initramfs-setup \
+    ${systemd_system_unitdir}/bootc-root-setup.service \
+    ${systemd_system_unitdir}/initrd-root-fs.target.requires \
+"
 FILES:system-reinstall-bootc = "${bindir}/system-reinstall-bootc"
 FILES:${PN} += "\
     ${nonarch_libdir}/bootc \
@@ -85,7 +97,7 @@ FILES:${PN} += "\
 
 # See workspace.metadata.binary-dependencies in Cargo.toml
 RDEPENDS:${PN} = "bash composefs coreutils ostree skopeo util-linux zstd"
-RDEPENDS:${PN}-dracut = "${PN} bash"
+RDEPENDS:${PN}-dracut = "${PN}-initramfs bash"
 # For logically bound images and unified storage
 RRECOMMENDS:${PN} = "podman"
 RRECOMMENDS:system-reinstall-bootc = "podman"
