@@ -123,3 +123,7 @@ SRC_URI += "${@bb.utils.contains('DISTRO_FEATURES', 'vcontainer', ' file://conta
 
 # vxn: Xen PV guest support for vcontainer-on-Xen
 SRC_URI += "${@bb.utils.contains('DISTRO_FEATURES', 'vxn', ' file://vxn.cfg', '', d)}"
+
+# bootc: the composefs backend mounts the root from EROFS images with
+# overlayfs, and checks them with fs-verity
+SRC_URI += "${@bb.utils.contains('DISTRO_FEATURES', 'bootc', 'file://bootc.cfg', '', d)}"
